@@ -96,8 +96,11 @@ inherits them. None can be undone from inside.
 | No capabilities | bounding, ambient and process sets emptied | Root in the container holds no privilege the kernel grants by capability, even under `--privileged`. What is left is what owning a file allows. |
 | Run or write, never both | Landlock, plus the filter for memory files | Programs are started only from the image's program directories, and nothing can be created, removed or written in those, whatever the file permissions. A binary dropped in `/tmp` or on a volume cannot be started, and memory files (`memfd_create`) cannot be created at all. Symbolic links are never followed when the rules are set up, so a link cannot turn a program directory into a writable one. |
 | Only the standard devices | Landlock | Of `/dev`, a program can read, write and control (`ioctl`) `null`, `zero`, `full`, `random`, `urandom`, `tty`, `console`, the terminals in `/dev/pts`, and `/dev/shm`; also `/dev/termination-log` where Kubernetes mounts that file. Nothing else, whatever the device's permissions say: under `--privileged` that is every disk of the host. A device passed with `--device` has to be named, each one by its own path: `ENV KCOS_DEV=/dev/fuse:/dev/net/tun`. |
-| Root cannot write the kernel's files | Landlock | Root keeps no capability, but it still owns the files in `/proc` and `/sys`. Under init, root cannot open them for writing: not `/proc/sys`, not the sysrq trigger. Reading them is not stopped. |
-| Reduced kernel surface | seccomp filter, on top of Docker's | `ptrace`, the system calls that read or write another process's memory (`process_vm_readv`, `process_vm_writev`), new namespaces, mounts, `chroot`, kernel modules, `bpf`, `io_uring`, `perf`, keyrings, clock and hostname changes, sockets to the hypervisor (`AF_VSOCK`), and switching off address randomisation are refused. System calls newer than the filter knows are answered "not implemented". |
+| Nobody writes the kernel's files | Landlock | Root keeps no capability, but it still owns the files in `/proc` and `/sys`, and every user owns the `/proc` files of their own processes. Under init nobody can open any of them for writing: not `/proc/sys`, not the sysrq trigger, not the memory of another process (`/proc/PID/mem`). Reading them is not stopped. |
+| No reaching out of a shared namespace | Landlock, Linux 6.12 and later | Under `--pid host` or `--network host`, or when these are shared with another container, a process cannot signal a process that init did not start, nor connect to an abstract Unix socket that one listens on. Within the container both work. |
+| Reduced kernel surface | seccomp filter, on top of Docker's | `ptrace`, the system calls that read or write another process's memory (`process_vm_readv`, `process_vm_writev`), new namespaces, mounts, `chroot`, kernel modules, `bpf`, `io_uring`, `perf`, keyrings, clock and hostname changes, and switching off address randomisation are refused. So is every socket that is not a Unix, IPv4 or IPv6 socket or netlink's route protocol (which lists interfaces): no packet sockets, no kernel crypto (`AF_ALG`), none to the hypervisor (`AF_VSOCK`). |
+| No typing into the terminal | seccomp filter | A program cannot put input into the terminal it runs in (`TIOCSTI`, `TIOCLINUX`) for the shell that started it to execute. |
+| Nothing newer than the filter | seccomp filter | System calls newer than the filter knows are answered "not implemented". |
 | Nothing to tamper with | image files are read-only and owned by root; default user is `nobody` | The image cannot be modified by the default user. |
 | PID 1 is opaque | not dumpable | Other processes cannot read its memory or environment. |
 
@@ -139,9 +142,14 @@ What this does not give you. No image can make these claims honestly:
   loaded into, under every restriction above, and cannot become a new
   program. Mount writable directories `noexec` (Docker's `--tmpfs` does by
   default) to stop files there being mapped as code.
-- **As root, a program cannot write to `/proc` or `/sys` at all**, its own
-  `/proc/self/oom_score_adj` included. Run as a non-root user, the default,
-  and ordinary file permissions apply there instead.
+- **A program cannot write to `/proc` or `/sys` at all**, whichever user it
+  runs as: not its own `/proc/self/oom_score_adj` either, nor the name of
+  another of its threads (`/proc/self/task/TID/comm`).
+- **On kernels before 6.12 the signal and abstract socket rule is not
+  enforced**, and init does not say so. Do not share the host's PID or
+  network namespace there. On any kernel the rule covers nothing else that
+  sharing one exposes: ports on the host's loopback address can be reached,
+  and its processes can be listed.
 - **Root can still read what root owns in `/proc` and `/sys`.** In a
   `--privileged` container, where Docker hides nothing, that includes
   kernel state such as `/proc/slabinfo`, `/proc/vmallocinfo` and the names
@@ -177,10 +185,10 @@ What this does not give you. No image can make these claims honestly:
   `/dev` holds anything beyond the standard entries and what `KCOS_DEV`
   names (`--privileged`, an unnamed `--device`, a mount under `/dev`), they
   cannot be read either. Use a volume. Bind mounts on a Linux host are not affected.
-- **Processes of the same user can read and write each other's memory
-  through `/proc/PID/mem`**, read-only pages included, unless the host
-  enables Yama: the filter refuses the system calls made for it, not the
-  file. Root can read there, not write. Run one service per container.
+- **Processes of the same user can read each other's memory through
+  `/proc/PID/mem`**, unless the host enables Yama: the filter refuses the
+  system calls made for it, not the file. They cannot write there. Run one
+  service per container.
 - **`docker exec`, `--entrypoint` and `RUN` steps start outside init.** A
   shell or utility started that way still applies `no_new_privs` and the
   filter to itself, but keeps the capabilities Docker gave it and is not
@@ -191,8 +199,11 @@ What this does not give you. No image can make these claims honestly:
   running it is under the same restrictions, but it is attacker-chosen
   logic. The sealed image has no shell.
 - **On kernels without Landlock** (before 5.19, or with it disabled) init
-  prints a warning and the run-or-write rule is not enforced. Everything
-  else is; if the filter itself cannot be installed, or Landlock is there
+  prints a warning, and every rule marked Landlock in the table is off: a
+  program can be run from any path, any device and any file of `/proc` can
+  be opened as far as its permissions allow, and shared namespaces are not
+  fenced off. `no_new_privs`, the capability drop and the filter still hold.
+  If the filter itself cannot be installed, or Landlock is there
   and its rules cannot be set up, init refuses to start. As PID 1 it
   applies all of it whatever an outer filter answers.
 - **Started as non-root, or as root without `CAP_SETPCAP`, init cannot
@@ -346,7 +357,7 @@ What cannot be made writable:
   `/data -> /usr/share/x` is as read-only as `/usr/share/x`;
 - anything in `/dev` but the standard devices, `/dev/shm` and what
   `KCOS_DEV` names;
-- for root, `/proc` and `/sys`;
+- `/proc` and `/sys`;
 - `/` itself: `mkdir /new` fails at run time, so create top-level
   directories in the Dockerfile or let a mount create them.
 
@@ -401,8 +412,7 @@ non-root user may need the device's group: `--group-add`.
 ### Does my program need root? What about port 80?
 
 No. Under init even root holds no capabilities, so running as root gains
-almost nothing, gives up the protection of the read-only image, and loses
-the ability to write anything in `/proc` and `/sys`. Ports
+almost nothing and gives up the protection of the read-only image. Ports
 below 1024 work for any user, because Docker makes them unprivileged inside
 a container. `--cap-add` and `--privileged` have no effect on the command.
 
@@ -484,7 +494,7 @@ that is reasoning, not a result.
 | init | Graceful stop of shell-form commands | Yes | The shell replaces itself with the last command, so the signal reaches your program. |
 | init | Zombie reaping | Yes | Orphans are adopted and reaped. |
 | init | Exit status pass-through | Yes | `128 + signal` when the command is killed. |
-| init | Running nested, not as PID 1 | Yes | Adopts orphans, stops what the command left behind, in whatever session or process group (SIGTERM, then SIGKILL after 2 s or as soon as init is signalled itself), hands the terminal back. That means every child it has, also one it inherited from the program that started it. Leftovers that multiply faster than they can be killed are given up on after about 8 s, with a warning; leftovers outside the command's process group are found only when `/proc` is that of init's PID namespace. Started as a background job it leaves the terminal alone. |
+| init | Running nested, not as PID 1 | Yes | Adopts orphans, stops what the command left behind, in whatever session or process group (SIGTERM, then SIGKILL after 2 s or as soon as init is signalled itself), hands the terminal back. That means every child it has, also one it inherited from the program that started it; from Linux 6.12 on it cannot signal those, so it waits about 2 s for them, warns and leaves them running. Leftovers that multiply faster than they can be killed are given up on after about 8 s, with a warning; leftovers outside the command's process group are found only when `/proc` is that of init's PID namespace. Started as a background job it leaves the terminal alone. |
 | init | Supervising or restarting several services | No | One command; use the shell's `&` and `wait` for more. |
 | Binaries | Statically linked | Yes | Tested with Rust on musl and with busybox. Go with `CGO_ENABLED=0` and Zig produce the same kind of binary but are not in the test suite. |
 | Binaries | Dynamically linked | No | Copy in the loader and libraries yourself. |
@@ -508,7 +518,7 @@ that is reasoning, not a result.
 ## Compared with Alpine
 
 Alpine is the usual small base image, so it is the natural reference. Both
-were measured on the same machine: Alpine 3.24.4 and kContainerOS 1.0.0 on
+were measured on the same machine: Alpine 3.24.4 and kContainerOS 1.1.0 on
 Docker 29.9.3, linux/arm64.
 
 | | kContainerOS | Alpine 3.24 |
@@ -524,8 +534,8 @@ Docker 29.9.3, linux/arm64.
 | CA certificates | no | yes |
 | Timezone data | no | no, `apk add tzdata` |
 | PID 1 by default | `/sbin/init`, then your command | your command itself |
-| `docker stop` on `sleep 300` | 0.11 s, exit 143 | 3.2 s, exit 137 |
-| `docker run --rm IMAGE true`, 7 runs | 170 to 192 ms | 172 to 258 ms |
+| `docker stop` on `sleep 300` | 0.11 s, exit 143 | 3.1 s, exit 137 |
+| `docker run --rm IMAGE true`, 7 runs | 176 to 213 ms | 189 to 203 ms |
 | Architectures | arm64 | arm64, amd64 and six more |
 
 What the numbers mean:
@@ -535,7 +545,7 @@ What the numbers mean:
   images or pull on slow links.
 - **Stopping.** On Alpine the command is PID 1, and the kernel does not
   deliver `SIGTERM` to a PID 1 that has no handler for it. Docker waits, then
-  sends `SIGKILL` (exit 137). The wait was 3.2 s with this Docker's default
+  sends `SIGKILL` (exit 137). The wait was 3.1 s with this Docker's default
   and 10.2 s with `-t 10`. kContainerOS forwards the signal, so the command
   exits at once. `docker run --init` gives Alpine the same behaviour.
 - **Startup.** The difference is within noise. Starting a container is

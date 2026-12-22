@@ -22,8 +22,10 @@ Applied by init to itself before it starts the command, enforced by the kernel, 
 - No capabilities, even under `--privileged`.
 - Landlock: programs execute only from `/bin`, `/sbin`, `/usr` and directories named in `KCOS_EXEC`, and those cannot be written to. A program written at run time cannot be started. Symbolic links are not followed when the rules are set up.
 - Landlock: of `/dev`, only the standard devices (`null`, `zero`, `full`, `random`, `urandom`, `tty`, `console`, the terminals) and `/dev/shm` can be read, written or controlled with `ioctl`, plus devices named one by one in `KCOS_DEV`. Under `--privileged` the host's disks can be neither read nor written.
-- Landlock: root cannot write to `/proc` or `/sys`. It can still read what it owns there.
+- Landlock: nobody, root included, can write to `/proc` or `/sys`; that covers another process's memory (`/proc/PID/mem`). What a user owns there can still be read.
+- Landlock, Linux 6.12 and later: where a PID or network namespace is shared (`--pid host`, `--network host`), a process cannot signal a process that init did not start or connect to an abstract Unix socket that one listens on.
 - seccomp filter: `ptrace`, `process_vm_readv`/`process_vm_writev`, new namespaces, mounts, `bpf`, `io_uring`, `memfd_create` and similar are refused.
+- seccomp filter: sockets are Unix, IPv4, IPv6 or netlink's route protocol; every other family (`AF_PACKET`, `AF_ALG`, `AF_VSOCK`, ...) is refused. Input cannot be put into a terminal (`TIOCSTI`, `TIOCLINUX`).
 - The image runs as `nobody` (65534) and its files are read-only.
 
 ## Audit
@@ -35,7 +37,10 @@ An end-to-end security audit of version 0.2.0 found no escape and no privilege g
 - It is not a guarantee against kernel bugs.
 - It does not limit the network or what can be read; set those with the container runtime.
 - It does not stop a process mapping bytes into its own memory as code; such code cannot become a new program and stays under the same restrictions.
-- Processes of the same user can read and write each other's memory through `/proc/PID/mem` unless the host enables Yama.
+- Processes of the same user can read each other's memory through `/proc/PID/mem` unless the host enables Yama. They cannot write it.
+- A program cannot write its own files in `/proc` either, `/proc/self/oom_score_adj` for example.
+- On kernels without Landlock (before 5.19, or with it disabled) init prints a warning and none of the Landlock rules hold; `no_new_privs`, the capability drop and the seccomp filter do.
+- On kernels before 6.12 the signal and abstract socket rule is not enforced, without a warning.
 - Whoever owns a file can change its permissions, timestamps and `user.*` extended attributes, in program directories too; not its contents.
 - On kernels before 6.10 a device that is not named can be opened for neither reading nor writing and still be driven with `ioctl`.
 - POSIX message queues (`mq_open`) do not work under init.

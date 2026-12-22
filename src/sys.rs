@@ -49,7 +49,6 @@ mod nr {
     pub const GETPID: usize = 172;
     pub const GETPPID: usize = 173;
     pub const GETUID: usize = 174;
-    pub const GETEUID: usize = 175;
     pub const MUNMAP: usize = 215;
     pub const CLONE: usize = 220;
     pub const EXECVE: usize = 221;
@@ -172,10 +171,6 @@ pub fn getppid() -> isize {
 
 pub fn getpid() -> isize {
     unsafe { sc(nr::GETPID, 0, 0, 0, 0, 0, 0) }
-}
-
-pub fn geteuid() -> isize {
-    unsafe { sc(nr::GETEUID, 0, 0, 0, 0, 0, 0) }
 }
 
 pub fn getuid() -> isize {
@@ -403,9 +398,11 @@ pub fn landlock_abi() -> isize {
     unsafe { sc(nr::LANDLOCK_CREATE_RULESET, 0, 0, version, 0, 0, 0) }
 }
 
-/// Create a Landlock ruleset handling the filesystem rights in `handled`.
-pub fn landlock_create_ruleset(handled: &u64) -> isize {
-    unsafe { sc(nr::LANDLOCK_CREATE_RULESET, handled as *const u64 as usize, 8, 0, 0, 0, 0) }
+/// Create a Landlock ruleset. `attr` is a struct landlock_ruleset_attr
+/// { u64 handled_access_fs; u64 handled_access_net; u64 scoped; }. A kernel
+/// that knows fewer fields accepts it as long as those are zero.
+pub fn landlock_create_ruleset(attr: &[u64; 3]) -> isize {
+    unsafe { sc(nr::LANDLOCK_CREATE_RULESET, attr.as_ptr() as usize, 24, 0, 0, 0, 0) }
 }
 
 /// Add a "path beneath" rule: `rule` is a packed (allowed rights: u64,

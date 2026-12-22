@@ -8,14 +8,28 @@
 //!     probe ioctl:/dev/NAME            ->   open the device for neither
 //!                                           reading nor writing, then ask
 //!                                           it a question (TCGETS)
+//!     probe family:N[:PROTOCOL]        ->   socket(N, ..., PROTOCOL), and
+//!     probe pair:N                     ->   socketpair(N, ...), with a type
+//!                                           the kernel calls invalid before
+//!                                           it looks at the family: no
+//!                                           module is loaded for it
+//!     probe request:HEX                ->   ioctl with that request on no
+//!                                           descriptor at all
+//!     probe listen:NAME                ->   listen on the abstract socket
+//!                                           NAME for a minute
+//!     probe connect:NAME               ->   connect to it
 
 use std::arch::asm;
 
 fn syscall(nr: usize, a: usize, b: usize) -> isize {
+    syscall3(nr, a, b, 0)
+}
+
+fn syscall3(nr: usize, a: usize, b: usize, c: usize) -> isize {
     let ret: isize;
     unsafe {
         asm!("svc 0", in("x8") nr, inlateout("x0") a => ret, in("x1") b,
-             in("x2") 0usize, in("x3") 0usize, in("x4") 0usize, in("x5") 0usize, options(nostack));
+             in("x2") c, in("x3") 0usize, in("x4") 0usize, in("x5") 0usize, options(nostack));
     }
     ret
 }
@@ -30,6 +44,21 @@ fn syscall_invalid(nr: usize) -> isize {
              in("x2") usize::MAX, in("x3") usize::MAX, in("x4") usize::MAX, in("x5") usize::MAX, options(nostack));
     }
     ret
+}
+
+/// A stream socket and the abstract address `name`, handed to bind (200) or
+/// connect (203); the descriptor, or the error of whichever call failed.
+fn abstract_socket(nr: usize, name: &str) -> isize {
+    // struct sockaddr_un { u16 family; char path[108]; }: a path that starts
+    // with a NUL is an abstract name, as long as the address says.
+    let mut addr = vec![1u8, 0, 0];
+    addr.extend_from_slice(name.as_bytes());
+    let fd = syscall(198, 1 /* AF_UNIX */, 1 /* SOCK_STREAM */);
+    if fd < 0 {
+        return fd;
+    }
+    let ret = syscall3(nr, fd as usize, addr.as_ptr() as usize, addr.len());
+    if ret < 0 { ret } else { fd }
 }
 
 fn main() {
@@ -79,6 +108,36 @@ fn main() {
                     continue;
                 }
             },
+            family if family.starts_with("family:") || family.starts_with("pair:") => {
+                const INVALID_TYPE: usize = 0x100;
+                let mut numbers = family.split(':').skip(1).map(|n| n.parse::<usize>());
+                let (Some(Ok(number)), protocol) = (numbers.next(), numbers.next()) else {
+                    println!("{name}: unknown probe");
+                    continue;
+                };
+                let nr = if family.starts_with("pair:") { 199 } else { 198 };
+                syscall3(nr, number, INVALID_TYPE, protocol.and_then(Result::ok).unwrap_or(0))
+            }
+            request if request.starts_with("request:") => match usize::from_str_radix(&request[8..], 16) {
+                Ok(bits) => syscall(29, usize::MAX, bits),
+                Err(_) => {
+                    println!("{name}: unknown probe");
+                    continue;
+                }
+            },
+            listen if listen.starts_with("listen:") => {
+                let mut ret = abstract_socket(200, &listen[7..]);
+                if ret >= 0 {
+                    ret = syscall(201, ret as usize, 8);
+                }
+                if ret >= 0 {
+                    println!("{name}: ready");
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    continue;
+                }
+                ret
+            }
+            connect if connect.starts_with("connect:") => abstract_socket(203, &connect[8..]),
             dev if dev.starts_with("ioctl:") => {
                 let path = std::ffi::CString::new(&dev[6..]).unwrap();
                 // openat(AT_FDCWD, path, 3 | O_NONBLOCK | O_NOCTTY)

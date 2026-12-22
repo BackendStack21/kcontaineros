@@ -251,7 +251,7 @@ def cmd_table():
         v = verdict(run(prog, nr))
         note = ""
         if arg_dependent(prog, nr):
-            note = "depends on arg0 (verdict shown is for arg0 = 0; see `bpf.py args`)"
+            note = "depends on its arguments (verdict shown is for all of them 0; see `bpf.py args`)"
         rows.append((nr, nm.get(nr, "-"), v, note))
         count[v] = count.get(v, 0) + 1
     with open(os.path.join(OUT, "table.tsv"), "w") as f:
@@ -290,24 +290,33 @@ def cmd_args():
     dep = [nr for nr in range(0, 1101) if arg_dependent(prog, nr)]
     total = 0
     for nr in dep:
+        # The argument under test: the request of ioctl, else the first.
+        # socket and socketpair also look at the third (the protocol, for
+        # netlink only), which is left at 0 here; clauses.py varies both.
+        at = 1 if nr == 29 else 0
+        looked_at = {at, 2} if nr in (198, 199) else {at}
+        other = [M32 << 32 | M32, 40, 0x7E020000, 0x4B434F53, M32, 1]
+
+        def with_arg(a, rest=(0,) * 6):
+            return [a if i == at else 0 if i in looked_at else rest[i] for i in range(6)]
         tr = []
         run(prog, nr, trace=tr)
         consts = set()
         # constants on any arg test this syscall can reach
-        for a in (0, M32, 0x4B434F53, 40, 0x7E020000):
+        for a in (0, M32, 0x4B434F53, 16, 40, 0x7E020000):
             t2 = []
-            run(prog, nr, args=(a,), trace=t2)
+            run(prog, nr, args=with_arg(a), trace=t2)
             consts |= {prog[pc][3] for pc, s in t2 if s.startswith("arg")}
         vals = boundary_values(consts)
         res = {}
         for a in vals:
             # the other five arguments must not matter: vary them too
-            v = verdict(run(prog, nr, args=(a, 0, 0, 0, 0, 0)))
-            v2 = verdict(run(prog, nr, args=(a, M32 << 32 | M32, 40, 0x7E020000, 0x4B434F53, M32)))
+            v = verdict(run(prog, nr, args=with_arg(a)))
+            v2 = verdict(run(prog, nr, args=with_arg(a, other)))
             assert v == v2, "other arguments change the verdict"
             res.setdefault(v, []).append(a)
             total += 2
-        # the high half of arg0 must not matter
+        # the high half of the argument must not matter
         for v, lst in res.items():
             pass
         by_low = {}
@@ -315,12 +324,12 @@ def cmd_args():
             for a in lst:
                 by_low.setdefault(a & M32, set()).add(v)
         high_matters = {l: s for l, s in by_low.items() if len(s) > 1}
-        print("%s (%d): %d values of arg0 evaluated; constants in the clause: %s" % (
-            nm.get(nr, "?"), nr, len(vals), " ".join("%#x" % c for c in sorted(consts))))
+        print("%s (%d): %d values of arg%d evaluated; constants in the clause: %s" % (
+            nm.get(nr, "?"), nr, len(vals), at, " ".join("%#x" % c for c in sorted(consts))))
         for v, lst in sorted(res.items()):
             lows = sorted({a & M32 for a in lst})
             print("   %-16s for %d values; low halves e.g. %s" % (v, len(lst), " ".join("%#x" % l for l in lows[:6])))
-        print("   high 32 bits of arg0 change the verdict: %s" % ("YES %s" % high_matters if high_matters else "no"))
+        print("   high 32 bits of arg%d change the verdict: %s" % (at, "YES %s" % high_matters if high_matters else "no"))
         if nr == 220:
             refused = [b for b in range(32) if verdict(run(prog, nr, args=(1 << b,))) != "ALLOW"]
             print("   single flag bits refused: %s" % " ".join("%#x" % (1 << b) for b in refused))
@@ -328,7 +337,7 @@ def cmd_args():
                      0x10000000: "NEWUSER", 0x20000000: "NEWPID", 0x40000000: "NEWNET"}
             print("   namespace flags of clone(2): " + " ".join("%s=%s" % (n, verdict(run(prog, nr, args=(f,)))) for f, n in known.items()))
             print("   CLONE_NEWTIME (0x80) = %s: lies in the exit-signal byte, clone(2) cannot pass it (unshare/clone3 only)" % verdict(run(prog, nr, args=(0x80,))))
-        if nr == 198:
+        if nr in (198, 199):
             fams = [f for f in range(0, 256) if verdict(run(prog, nr, args=(f,))) != "ALLOW"]
             print("   families 0..255 refused: %s" % fams)
         if nr == 92:
@@ -392,8 +401,8 @@ def cmd_source():
     print("refused by the kernel's copy, not in source: %s" % (sorted(table - {d[0] for d in denied}) or "none"))
     wrong = [(nr, c, nm.get(nr)) for nr, c in denied if nm.get(nr) != c]
     print("source comments that do not name the number's syscall (musl's aarch64 table): %s" % (wrong or "none"))
-    print("expected length 31 + 2*%d = %d; read from kernel: %d" % (len(denied), 31 + 2 * len(denied), len(prog)))
-    ok = table == {d[0] for d in denied} and not wrong and len(prog) == 31 + 2 * len(denied)
+    print("expected length 44 + 2*%d = %d; read from kernel: %d" % (len(denied), 44 + 2 * len(denied), len(prog)))
+    ok = table == {d[0] for d in denied} and not wrong and len(prog) == 44 + 2 * len(denied)
     print("RESULT source: %s" % ("ok" if ok else "PROBLEM"))
 
 
@@ -412,7 +421,7 @@ CLAIMS = [
     ("keyrings", ["add_key", "request_key", "keyctl"]),
     ("clock changes", ["clock_settime", "settimeofday", "adjtimex", "clock_adjtime"]),
     ("hostname changes", ["sethostname", "setdomainname"]),
-    ("sockets to the hypervisor (AF_VSOCK)", ["socket:40"]),
+    ("sockets of other families, to the hypervisor (AF_VSOCK) among them", ["socket:40", "socket:17", "socket:38"]),
     ("switching off address randomisation", ["personality:0x40000"]),
     ("memory files (memfd_create) cannot be created", ["memfd_create", "memfd_secret"]),
     ("newer than the filter knows -> not implemented", ["open_tree_attr", "file_getattr", "file_setattr", "listns"]),

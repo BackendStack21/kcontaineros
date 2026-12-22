@@ -14,6 +14,8 @@
 //!   * Landlock: programs can be executed only from the image's own
 //!     directories, and those directories cannot be written to. Whatever
 //!     can be written (/tmp, a volume, a memory file) cannot be executed.
+//!     Nor can what runs under init signal a process outside, or connect
+//!     to an abstract socket outside, where a namespace is shared.
 //!   * No capabilities (`drop_capabilities`), whatever `docker run` was told.
 //!
 //! None of this needs privilege, so it holds for root and non-root alike.
@@ -88,6 +90,13 @@ const FS_TRUNCATE: u64 = 1 << 14;
 /// reading nor writing, which asks for no other right, and still be told
 /// what to do; this is the right that covers it.
 const FS_IOCTL_DEV: u64 = 1 << 15;
+/// Not rights but limits: no connection to an abstract Unix socket, and no
+/// signal to a process, that is not under this ruleset too. They matter
+/// where the container shares a namespace with others or with the host
+/// (`--network host`, `--pid host`): an abstract socket has no file whose
+/// permissions could refuse, and root may signal root without a capability.
+const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+const SCOPE_SIGNAL: u64 = 1 << 1;
 
 /// Programs may be executed from these directories, and from those listed
 /// in `KCOS_EXEC` (colon-separated absolute paths) by whoever built or
@@ -147,7 +156,8 @@ unsafe fn confine_files(envp: *const *const u8) -> bool {
     let write = FS_WRITE | truncate;
     // What a rule on a single file, or on a device, can carry.
     let file = read | FS_WRITE_FILE | truncate | ioctl;
-    let ruleset = sys::landlock_create_ruleset(&(FS_EXECUTE | FS_REFER | read | write | ioctl));
+    let scoped = if abi >= 6 { SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL } else { 0 };
+    let ruleset = sys::landlock_create_ruleset(&[FS_EXECUTE | FS_REFER | read | write | ioctl, 0, scoped]);
     if ruleset < 0 {
         // The kernel has Landlock, and still there are no rules: that is
         // not a state to run anything in.
@@ -156,7 +166,6 @@ unsafe fn confine_files(envp: *const *const u8) -> bool {
     }
     let ruleset = ruleset as i32;
 
-    let root = sys::geteuid() == 0;
     allow(ruleset, b"/", FS_REFER);
     for dir in absolute_dirs(EXEC_DIRS) {
         allow(ruleset, dir, FS_EXECUTE);
@@ -205,8 +214,10 @@ unsafe fn confine_files(envp: *const *const u8) -> bool {
                 .any(|d| d.first() == Some(&b'/') && d.split(|&c| c == b'/').find(|part| !part.is_empty()) == Some(name));
             // The files of /proc and /sys belong to root, so with every
             // capability gone the owner's write permission would still
-            // reach /proc/sys or the sysrq trigger. Not for root, then.
-            let kernel = root && matches!(name, b"proc" | b"sys");
+            // reach /proc/sys or the sysrq trigger. And /proc/PID/mem
+            // belongs to whoever runs the process: writing there changes
+            // the code of another process of the same user.
+            let kernel = matches!(name, b"proc" | b"sys");
             let access = read | if holds_programs || kernel { 0 } else { write };
             // A directory, or else a single file mounted at the top level.
             // (A regular one: a device node mapped there is not a file to
@@ -373,6 +384,8 @@ const RET: u16 = 0x06; // return k
 const NR: u32 = 0;
 const ARCH: u32 = 4;
 const ARG0: u32 = 16; // low half; aarch64 is little-endian
+const ARG1: u32 = 24;
+const ARG2: u32 = 32;
 
 const ALLOW: u32 = 0x7fff_0000;
 const KILL_PROCESS: u32 = 0x8000_0000;
@@ -383,8 +396,16 @@ const AUDIT_ARCH_AARCH64: u32 = 0xc000_00b7;
 
 const SYS_PERSONALITY: u32 = 92;
 const SYS_PRCTL: u32 = 167;
+const SYS_IOCTL: u32 = 29;
+const TIOCSTI: u32 = 0x5412;
+const TIOCLINUX: u32 = 0x541c;
 const SYS_SOCKET: u32 = 198;
-const AF_VSOCK: u32 = 40;
+const SYS_SOCKETPAIR: u32 = 199;
+const AF_UNIX: u32 = 1;
+const AF_INET: u32 = 2;
+const AF_INET6: u32 = 10;
+const AF_NETLINK: u32 = 16;
+const NETLINK_ROUTE: u32 = 0;
 const SYS_CLONE: u32 = 220;
 const SYS_CLONE3: u32 = 435;
 
@@ -472,7 +493,7 @@ const DENIED: &[u32] = &[
 ];
 
 fn install_filter(probe: u32) -> bool {
-    let mut prog = [0u64; 31 + 2 * DENIED.len()];
+    let mut prog = [0u64; 44 + 2 * DENIED.len()];
     let fixed = [
         // Only the native ABI: a 32-bit entry would use other numbers.
         ins(LOAD, 0, 0, ARCH),
@@ -507,13 +528,31 @@ fn install_filter(probe: u32) -> bool {
         // "not implemented" makes every libc fall back to clone.
         ins(JEQ, 0, 1, SYS_CLONE3),
         ins(RET, 0, 0, errno(ENOSYS)),
-        // socket: every family but the one that talks to the hypervisor,
-        // which Docker's own filter refuses as well.
-        ins(JEQ, 0, 4, SYS_SOCKET),
+        // socket and socketpair: local, IPv4 and IPv6, and of netlink only
+        // the protocol that lists interfaces and routes. The kernel has
+        // some forty more families, loads the module of one when it is
+        // first asked for, and one of them talks to the hypervisor.
+        ins(JEQ, 1, 0, SYS_SOCKET),
+        ins(JEQ, 0, 10, SYS_SOCKETPAIR),
         ins(LOAD, 0, 0, ARG0),
-        ins(JEQ, 0, 1, AF_VSOCK),
+        ins(JEQ, 7, 0, AF_UNIX),
+        ins(JEQ, 6, 0, AF_INET),
+        ins(JEQ, 5, 0, AF_INET6),
+        ins(JEQ, 1, 0, AF_NETLINK),
+        ins(RET, 0, 0, errno(EPERM)),
+        ins(LOAD, 0, 0, ARG2),
+        ins(JEQ, 1, 0, NETLINK_ROUTE),
         ins(RET, 0, 0, errno(EPERM)),
         ins(RET, 0, 0, ALLOW),
+        // ioctl: not the two that put input into a terminal, which whoever
+        // reads it next (the shell a program was started from) would take
+        // for something typed. The kernel looks at 32 bits of the request.
+        ins(JEQ, 0, 5, SYS_IOCTL),
+        ins(LOAD, 0, 0, ARG1),
+        ins(JEQ, 2, 0, TIOCSTI),
+        ins(JEQ, 1, 0, TIOCLINUX),
+        ins(RET, 0, 0, ALLOW),
+        ins(RET, 0, 0, errno(EPERM)),
     ];
     prog[..fixed.len()].copy_from_slice(&fixed);
     let mut n = fixed.len();

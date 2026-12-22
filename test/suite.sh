@@ -107,6 +107,9 @@ t "nested init kills leftovers that ignore SIGTERM" 0 $'rc=0\nleft=1' \
   '/sbin/init /bb/busybox sh -c "trap \"\" TERM; /bb/busybox sleep 60 & /bb/busybox sleep 0.3"; echo "rc=$?"; /bb/busybox pgrep -f "^/bb/busybox sleep 60$"; echo "left=$?"'
 t1=$(now_ms)
 if [ $((t1 - t0)) -ge 2000 ]; then ok "  after a grace period ($((t1 - t0)) ms)"; else ko "  after a grace period" ">=2000 ms" "$((t1 - t0)) ms"; fi
+k "nested init leaves running, with a warning, a child it inherited and may not signal" 0 \
+  $'inner-done\nkcontaineros: warning: some processes could not be stopped\nrc=0\nS' \
+  '/bb/busybox sh -c "/bb/busybox sleep 62 & echo \$! > /t/inherited; exec /sbin/init echo inner-done"; echo "rc=$?"; p2=$(cat /t/inherited); cut -d" " -f3 /proc/$p2/stat; kill $p2'
 k "nested init survives being stopped and continued" 0 "rc=0" \
   '/sbin/init /bb/busybox sleep 1 & p=$!; sleep 0.3; /bin/kill -STOP $p; sleep 0.2; /bin/kill -CONT $p; wait $p; echo rc=$?'
 k "init resumes a command stopped by Ctrl-Z's signal, and leaves SIGSTOP alone" 0 $'S\nT\nrc=0' \
@@ -201,6 +204,25 @@ check "  control: without init the kernel answers each of them something else" "
 # The hypervisor socket is left out: a control need not open one for real.
 check "control: without init the kernel accepts them" "memfd_create: allowed clone_newuser: allowed ptrace: allowed refused=0" \
   "$(run "${PRIV[@]}" --entrypoint /bb/probe -- ${PROBES/vsock /} | awk '/^(memfd_create|ptrace|clone_newuser):/{printf "%s ", $0} /errno 1$/{n++} END{print "refused=" n+0}')"
+# Socket families, asked for with a type that the kernel calls invalid before
+# it looks at the family, so that a control loads no module. Unix, IPv4, IPv6
+# and netlink's route protocol; then every other family, and netlink's other
+# protocols.
+FAMILIES="family:1 family:2 family:10 family:16 pair:1"
+OTHERS=$(python3 -c '
+print(*(f"{call}:{n}" for call in ("family", "pair") for n in range(48) if n not in (1, 2, 10, 16)),
+      *(f"family:16:{n}" for n in range(1, 23)))')
+check "sockets are local, IPv4, IPv6 or netlink's route protocol: the filter lets those through" "5 errno 22" \
+  "$(run "${PRIV[@]}" -- /bb/probe $FAMILIES | cut -d' ' -f2- | sort | uniq -c | sed 's/^ *//')"
+check "  and refuses every other family and protocol, for socket pairs too" "110 errno 1" \
+  "$(run "${PRIV[@]}" -- /bb/probe $OTHERS | cut -d' ' -f2- | sort | uniq -c | sed 's/^ *//')"
+check "  control: without init the kernel calls each invalid" "110 errno 22" \
+  "$(run "${PRIV[@]}" --entrypoint /bb/probe -- $OTHERS | cut -d' ' -f2- | sort | uniq -c | sed 's/^ *//')"
+expect "a program cannot put input into its terminal (TIOCSTI, TIOCLINUX); other requests pass" 0 \
+  $'request:5412: errno 1\nrequest:541c: errno 1\nrequest:5411: errno 9\nrequest:5413: errno 9\nrequest:541b: errno 9\nrequest:541d: errno 9' -- \
+  run "${PRIV[@]}" -- /bb/probe request:5412 request:541c request:5411 request:5413 request:541b request:541d
+expect "  control: without init the kernel looks at them" 0 $'request:5412: errno 9\nrequest:541c: errno 9' -- \
+  run "${PRIV[@]}" --entrypoint /bb/probe -- request:5412 request:541c
 expect "the shell reports the refusal" 0 $'sh: /tmp/busybox: permission denied\nrc=126' -- \
   run -- /bb/busybox sh -c 'exec /bin/sh -c "$1" 2>&1' m 'cp /bb/busybox /tmp/busybox; /tmp/busybox echo PWNED; echo "rc=$?"'
 t "a shell started with docker exec cannot gain privileges either" 0 $'NoNewPrivs:\t1\nSeccomp:\t2' \
@@ -288,8 +310,8 @@ check "Ctrl-Z cannot freeze a foreground command" "[exit 0]" "$(printf '%s\n' "$
 
 # ------------------------------------------------------------ multi-call
 echo "== multi-call binary"
-x "--version" 0 "kcontaineros 1.0.0" kcontaineros --version
-x "-V" 0 "kcontaineros 1.0.0" kcontaineros -V
+x "--version" 0 "kcontaineros 1.1.0" kcontaineros --version
+x "-V" 0 "kcontaineros 1.1.0" kcontaineros -V
 x "--list" 0 "init sh $APPLETS" /bb/busybox sh -c 'kcontaineros --list | /bb/busybox tr "\n" " " | /bb/busybox sed "s/ $//"'
 USAGE=$'usage: kcontaineros init [--] COMMAND [ARGS...]\n       kcontaineros APPLET [ARGS...]\n       kcontaineros --list | --version'
 x "--help" 0 "$USAGE" kcontaineros --help
@@ -893,6 +915,28 @@ expect "privileged root cannot open the kernel's files or the host's devices for
   run --privileged --user 0 --security-opt seccomp=unconfined -- sh -c "$KERNEL_FILES"
 expect "  control: without init it can" 0 "usable" -- \
   run --privileged --user 0 --security-opt seccomp=unconfined --entrypoint /bin/sh -- -c "$KERNEL_FILES"
+# The memory of a process of one's own: opened and never written to.
+OWN_FILES='/bb/busybox sleep 5 & { true >> /proc/$!/mem; } 2>/dev/null; echo "mem=$?"
+{ true >> /proc/self/oom_score_adj; } 2>/dev/null; echo "oom=$?"
+true < /proc/$!/status; echo "read=$?"; echo out > /dev/stdout; kill $!'
+expect "the default user cannot open another process's memory, or anything else in /proc, for writing" 0 $'mem=1\noom=1\nread=0\nout' -- \
+  run --user 65534:65534 -- /bb/busybox sh -c "$OWN_FILES"
+expect "  control: without init it can" 0 $'mem=0\noom=0\nread=0\nout' -- \
+  run --user 65534:65534 --entrypoint /bb/busybox -- sh -c "$OWN_FILES"
+# Where a namespace is shared, with another container here, as it would be
+# with the host.
+c=$(start --entrypoint /bb/probe -- listen:kcos-test); sleep 0.5
+expect "a process outside cannot be signalled, by the same user in the same PID namespace either" 0 $'kill: 1: operation not permitted\nrc=1' -- \
+  run --pid "container:$c" -- sh -c 'kill -0 1; echo "rc=$?"'
+expect "  control: without init it can" 0 "rc=0" -- \
+  run --pid "container:$c" --entrypoint /bin/sh -- -c 'kill -0 1; echo "rc=$?"'
+expect "an abstract socket outside cannot be connected to over a shared network" 0 "connect:kcos-test: errno 1" -- \
+  run --network "container:$c" -- /bb/probe connect:kcos-test
+expect "  control: without init it can" 0 "connect:kcos-test: allowed" -- \
+  run --network "container:$c" --entrypoint /bb/probe -- connect:kcos-test
+docker rm -f "$c" >/dev/null
+expect "between the processes of a container both work" 0 $'rc=0\nconnect:kcos-test: allowed' -- \
+  run -- /bb/busybox sh -c '/bb/probe listen:kcos-test > /dev/null & sleep 0.5; /bin/kill -0 $!; echo "rc=$?"; /bb/probe connect:kcos-test'
 # A device anyone may open by its permissions (0666), under a name of its own.
 DEVICE=(--device /dev/zero:/dev/kcos-test --user 65534:65534)
 OPENS='true >> /dev/kcos-test; echo "write=$?"; true < /dev/kcos-test; echo "read=$?"'

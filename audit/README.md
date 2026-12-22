@@ -194,6 +194,9 @@ checks it.
 
 ## Running it again
 
+`seccomp/clauses.py` needs neither Docker nor a kernel: it checks the
+filter as `src/lock.rs` writes it against verdicts written out by hand.
+
 The tracks expect three images: `kcontaineros` and `kcontaineros:sealed`
 as the Dockerfile builds them, and `kcos-audit`, which is the release
 image with a static busybox and `test/probe.rs` in `/bb`, `USER 0` and

@@ -54,7 +54,7 @@ def must_refuse(target, op, user):
             return True
         if target not in ALLOWED_DEV and target not in ("/dev", "/dev/shm", "/dev/pts", "/dev/mqueue") and op != "present":
             return True                                     # "Only the standard devices can be opened"
-    if user == "root" and (target.startswith("/proc") or target.startswith("/sys")) and op in ("open-append", "open-rdwr"):
+    if (target.startswith("/proc") or target.startswith("/sys")) and op in ("open-append", "open-rdwr"):
         return True
     return False
 

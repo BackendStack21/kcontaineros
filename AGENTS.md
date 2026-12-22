@@ -123,7 +123,7 @@ in `test/cases/NAME.sh` with the expected output in `NAME.out`.
 - Landlock can only add permissions, never subtract. The ruleset is built
   from what is mounted when init starts: program directories get execute,
   other top-level directories get write, `/dev` is an allowlist, and `/proc`
-  and `/sys` are not writable for root. Think about what a new rule grants
+  and `/sys` are not writable for anyone. Think about what a new rule grants
   to root, who owns the kernel's files, and to a user whom a device's
   permissions admit.
 - The seccomp program is classic BPF assembled by hand in `install_filter`.
