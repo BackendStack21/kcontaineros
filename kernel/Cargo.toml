@@ -1,0 +1,24 @@
+[package]
+name = "kcos-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency, security- and privacy-focused Linux-ABI ARM64 kernel inspired by Alpine Linux"
+license = "MIT"
+authors = ["21no.de"]
+
+# Strictly zero external dependencies: core + alloc only.
+
+[[bin]]
+name = "kcos-kernel"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = false
+
+[profile.dev]
+opt-level = 1
+panic = "abort"

@@ -1,0 +1,34 @@
+[package]
+name = "kcos-userland"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency Linux-ABI ARM64 companion userland tools for kcos-kernel (secstatus, kcos-ui, sectest)"
+license = "MIT"
+
+# Strictly zero external dependencies.
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "secstatus"
+path = "src/bin/secstatus.rs"
+
+[[bin]]
+name = "kcos-ui"
+path = "src/bin/kcos-ui.rs"
+
+[[bin]]
+name = "sectest"
+path = "src/bin/sectest.rs"
+
+[[bin]]
+name = "nettest"
+path = "src/bin/nettest.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -310,8 +310,8 @@ check "Ctrl-Z cannot freeze a foreground command" "[exit 0]" "$(printf '%s\n' "$
 
 # ------------------------------------------------------------ multi-call
 echo "== multi-call binary"
-x "--version" 0 "kcontaineros 1.1.0" kcontaineros --version
-x "-V" 0 "kcontaineros 1.1.0" kcontaineros -V
+x "--version" 0 "kcontaineros 1.2.0" kcontaineros --version
+x "-V" 0 "kcontaineros 1.2.0" kcontaineros -V
 x "--list" 0 "init sh $APPLETS" /bb/busybox sh -c 'kcontaineros --list | /bb/busybox tr "\n" " " | /bb/busybox sed "s/ $//"'
 USAGE=$'usage: kcontaineros init [--] COMMAND [ARGS...]\n       kcontaineros APPLET [ARGS...]\n       kcontaineros --list | --version'
 x "--help" 0 "$USAGE" kcontaineros --help

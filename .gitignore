@@ -1,4 +1,5 @@
 target/
+kernel/out/
 
 # wrangler files
 .wrangler

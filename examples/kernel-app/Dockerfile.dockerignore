@@ -1,0 +1,5 @@
+*
+!examples/kernel-app/Cargo.toml
+!examples/kernel-app/src/**
+!kernel/tools/mkinitramfs.sh
+!kernel/tools/run-qemu.sh

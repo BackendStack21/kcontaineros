@@ -518,7 +518,7 @@ that is reasoning, not a result.
 ## Compared with Alpine
 
 Alpine is the usual small base image, so it is the natural reference. Both
-were measured on the same machine: Alpine 3.24.4 and kContainerOS 1.1.0 on
+were measured on the same machine: Alpine 3.24.4 and kContainerOS 1.2.0 on
 Docker 29.9.3, linux/arm64.
 
 | | kContainerOS | Alpine 3.24 |
@@ -556,6 +556,63 @@ the image. Choose Alpine when you need packages, a full shell, dynamically
 linked programs, another architecture, or a distribution with security
 updates and a community behind it.
 
+## The kernel (`kcos-kernel`)
+
+`kernel/` contains a companion from-scratch, zero-dependency Linux-ABI ARM64
+kernel (`#![no_std]` Rust, `core` + `alloc` only) that boots `kcontaineros`
+(and other static ARM64 Linux binaries) in QEMU and Docker. See
+[`kernel/README.md`](kernel/README.md) and
+[`kernel/ARCHITECTURE.md`](kernel/ARCHITECTURE.md).
+
+- **Security & privacy by default**: hardware W^X (`SCTLR_EL1.WXN`), `PAN`/`PXN`/`UXN`,
+  volatile zero-on-alloc/free page scrubbing, ephemeral RAM-only `tmpfs` rootfs,
+  `hidepid=2`, `kptr_restrict=2`, ChaCha20 CSPRNG, cBPF `seccomp`, and a 5-module
+  stackable LSM (`capability`, `yama`, `lockdown`, `landlock`, `privacy`) with
+  Linux 6.8+ LSM syscalls (`#459..#461`).
+- **Air-gapped by default, opt-in networking**: `virtio-net` stays disabled and
+  `AF_INET` returns `-EPERM` unless booted with `net=1` / `--net` (pure-Rust
+  Ethernet/ARP/IPv4/ICMP/UDP/TCP/DHCPv4 stack). `AF_VSOCK` is permanently denied.
+- **Extensible driver bus & UI/UX stack**: FDT-driven `PlatformBus` +
+  `VirtioMmioBus`, `arm-pl011`, `virtio-rng`, `virtio-net`, `qemu-ramfb`,
+  `virtio-gpu` 2D, `virtio-input`, `/dev/fb0`, `/dev/input/eventN`, and VT
+  console with crash-safe `KD_GRAPHICS` handoff and `EVIOCGRAB`.
+
+### Kernel image builds
+
+```sh
+make kernel-images             # build all four images below
+make kernel-docker-build       # kcos-kernel:latest     air-gapped QEMU VM (net=0)
+make kernel-docker-sealed      # kcos-kernel:sealed     init-only initramfs (22 KiB, no shell)
+make kernel-docker-net         # kcos-kernel:net        opt-in VirtIO-Net + DHCP/TCP/IPv4
+make kernel-docker-artifacts   # kcos-kernel:artifacts  scratch image (/kcos-Image + initramfs)
+make kernel-export             # export kcos-Image + initramfs*.cpio into kernel/out/
+```
+
+See [`examples/kernel-app`](examples/kernel-app) for packaging a custom static
+ARM64 binary on top of `kcos-kernel:artifacts`.
+
+### Kernel benchmark vs Alpine 3.24 (`linux-virt`)
+
+Measured on the same machine with QEMU 8.2.2 (`-M virt,gic-version=2 -cpu cortex-a72 -m 256 -device virtio-rng-device`), 7 cold boots each running an identical PID 1 check (`/proc/meminfo` + clean poweroff). Reproduce with `make kernel-bench`.
+
+| Metric | `kcos-kernel` | Alpine 3.24 (`linux-virt-6.18.71-r0`) | Delta |
+| --- | --- | --- | --- |
+| Kernel image (on disk) | 337.1 KiB (`345,152 B`) | 9.98 MiB (`10,461,696 B`, EFI zboot) | 30.3× smaller |
+| Kernel image (uncompressed) | 337.1 KiB (`345,152 B`) | 34.69 MiB (`36,372,480 B`) | 105.4× smaller |
+| Initramfs (full / busybox+musl) | 128.0 KiB (`131,116 B`) | 918.0 KiB (`940,075 B`, gzip) | 7.2× smaller |
+| Initramfs (sealed, init only) | 22.5 KiB (`23,076 B`) | n/a | 360 KiB total |
+| Cold boot → PID 1 ready (median, 7 runs) | 181 ms (161–197 ms) | 2,266 ms (2,180–2,438 ms) | 12.5× faster |
+| Cold boot → clean shutdown (median, 7 runs) | 204 ms (184–220 ms) | 2,364 ms (2,283–2,569 ms) | 11.6× faster |
+| RAM used at PID 1 (`MemTotal−MemFree`) | 3.48 MiB (`3,568 KiB`) | 17.51 MiB (`17,932 KiB`) | 5.0× less RAM |
+| Minimum bootable guest RAM (`-m`) | 8 MiB | 64 MiB | 8× lower floor |
+| External dependencies | 0 crates, 0 libc | Linux + musl + busybox | — |
+
+Alpine ships a full general-purpose Linux kernel with SMP, block filesystems,
+cgroups, namespaces, broad hardware drivers and a maintained package ecosystem.
+`kcos-kernel` is a single-core, minimal-surface QEMU ARM64 kernel built for
+isolated virtual machines where small footprint, fast cold boot, air-gapped
+defaults and auditable zero-dependency code come first.
+
 ## Tests and coverage
 
 `make test` builds the image and runs the end-to-end checks in
@@ -567,6 +624,11 @@ its expected output.
 `make coverage` runs the same checks against an instrumented build, prints a
 per-file report with every uncovered line, and fails below 99% line
 coverage.
+
+`make test-all` runs all six `kcos-kernel` end-to-end suites across native
+host QEMU and Docker (`make kernel-test`, `make kernel-net-test`,
+`make kernel-compat-test`, `make kernel-docker-test`,
+`make kernel-docker-net-test`, `make kernel-docker-compat-test`).
 
 How the measurement works, and what it leaves out:
 
@@ -592,8 +654,10 @@ How the measurement works, and what it leaves out:
   globbing, `$(…)`, here-documents, `trap` or `read`, and no `[`. Existing entrypoint scripts
   that use them stop with a syntax error before doing anything. Copy in
   another shell if a script needs more.
-- It is a container userland, not a bootable OS: the kernel comes from the
-  container runtime.
+- **Container userland; QEMU-only kernel.** `kcontaineros` itself is a container
+  userland that uses the host kernel. The companion `kcos-kernel` in `kernel/`
+  boots ARM64 VMs in QEMU and Docker, is single-core, and does not target
+  bare-metal hardware or general-purpose block filesystems.
 
 ## Layout
 
@@ -605,6 +669,10 @@ src/sh.rs         shell
 src/applets.rs    core utilities
 src/util.rs       shared helpers
 src/main.rs       entry point (_start), self-relocation, dispatch on argv[0], allocator
+kernel/           kcos-kernel: zero-dependency Linux-ABI ARM64 kernel, stackable LSM,
+                  opt-in VirtIO-Net TCP/IPv4, display/input drivers, Docker image targets,
+                  end-to-end QEMU/Docker tests, and Alpine efficiency benchmark
+examples/         hello-http (container image) and kernel-app (custom bootable VM image)
 tools/mkrootfs.sh assembles the image's root filesystem
 test/e2e.sh       test runner; test/suite.sh holds the checks, test/cases/ the shell scripts
 test/term.py      test helper that drives a command through a terminal

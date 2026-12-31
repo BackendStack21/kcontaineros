@@ -1,6 +1,7 @@
 target/
 .git/
 examples/
+kernel/
 test/
 docs/
 .wrangler

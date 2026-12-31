@@ -1,0 +1,11 @@
+# Bare-metal ARM64 softfloat target: guarantees core and alloc never emit
+# FP/NEON instructions in EL1, while EL0 userspace still uses hardware FP/NEON.
+[build]
+target = "aarch64-unknown-none-softfloat"
+
+[target.aarch64-unknown-none-softfloat]
+rustflags = [
+    "-C", "link-arg=-Tlink.ld",
+    "-C", "link-arg=-zmax-page-size=4096",
+    "-C", "relocation-model=static",
+]
