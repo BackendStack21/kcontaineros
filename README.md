@@ -518,7 +518,7 @@ that is reasoning, not a result.
 ## Compared with Alpine
 
 Alpine is the usual small base image, so it is the natural reference. Both
-were measured on the same machine: Alpine 3.24.4 and kContainerOS 1.2.0 on
+were measured on the same machine: Alpine 3.24.4 and kContainerOS 1.2.1 on
 Docker 29.9.3, linux/arm64.
 
 | | kContainerOS | Alpine 3.24 |
@@ -589,7 +589,12 @@ make kernel-export             # export kcos-Image + initramfs*.cpio into kernel
 ```
 
 See [`examples/kernel-app`](examples/kernel-app) for packaging a custom static
-ARM64 binary on top of `kcos-kernel:artifacts`.
+ARM64 binary on top of `kcos-kernel:artifacts`,
+[`examples/hello-http-kcos-kernel`](examples/hello-http-kcos-kernel) for a
+sealed zero-dependency HTTP server built on `kcos-kernel:net`, and
+[`examples/hello-http-kcos-kernel-native`](examples/hello-http-kcos-kernel-native)
+for running it natively on the host with hardware virtualization (macOS HVF /
+Linux ARM64 KVM).
 
 ### Kernel benchmark vs Alpine 3.24 (`linux-virt`)
 
@@ -597,10 +602,10 @@ Measured on the same machine with QEMU 8.2.2 (`-M virt,gic-version=2 -cpu cortex
 
 | Metric | `kcos-kernel` | Alpine 3.24 (`linux-virt-6.18.71-r0`) | Delta |
 | --- | --- | --- | --- |
-| Kernel image (on disk) | 337.1 KiB (`345,152 B`) | 9.98 MiB (`10,461,696 B`, EFI zboot) | 30.3× smaller |
-| Kernel image (uncompressed) | 337.1 KiB (`345,152 B`) | 34.69 MiB (`36,372,480 B`) | 105.4× smaller |
-| Initramfs (full / busybox+musl) | 128.0 KiB (`131,116 B`) | 918.0 KiB (`940,075 B`, gzip) | 7.2× smaller |
-| Initramfs (sealed, init only) | 22.5 KiB (`23,076 B`) | n/a | 360 KiB total |
+| Kernel image (on disk) | 341.1 KiB (`349,248 B`) | 9.98 MiB (`10,461,696 B`, EFI zboot) | 30.0× smaller |
+| Kernel image (uncompressed) | 341.1 KiB (`349,248 B`) | 34.69 MiB (`36,372,480 B`) | 104.1× smaller |
+| Initramfs (full / busybox+musl) | 128.1 KiB (`131,188 B`) | 918.0 KiB (`940,075 B`, gzip) | 7.2× smaller |
+| Initramfs (sealed, init only) | 22.6 KiB (`23,092 B`) | n/a | 364 KiB total |
 | Cold boot → PID 1 ready (median, 7 runs) | 181 ms (161–197 ms) | 2,266 ms (2,180–2,438 ms) | 12.5× faster |
 | Cold boot → clean shutdown (median, 7 runs) | 204 ms (184–220 ms) | 2,364 ms (2,283–2,569 ms) | 11.6× faster |
 | RAM used at PID 1 (`MemTotal−MemFree`) | 3.48 MiB (`3,568 KiB`) | 17.51 MiB (`17,932 KiB`) | 5.0× less RAM |
@@ -672,7 +677,9 @@ src/main.rs       entry point (_start), self-relocation, dispatch on argv[0], al
 kernel/           kcos-kernel: zero-dependency Linux-ABI ARM64 kernel, stackable LSM,
                   opt-in VirtIO-Net TCP/IPv4, display/input drivers, Docker image targets,
                   end-to-end QEMU/Docker tests, and Alpine efficiency benchmark
-examples/         hello-http (container image) and kernel-app (custom bootable VM image)
+examples/         hello-http (container image), kernel-app (sealed VM image),
+                  hello-http-kcos-kernel (sealed HTTP VM on kcos-kernel:net), and
+                  hello-http-kcos-kernel-native (native host HVF/KVM low-RAM VM)
 tools/mkrootfs.sh assembles the image's root filesystem
 test/e2e.sh       test runner; test/suite.sh holds the checks, test/cases/ the shell scripts
 test/term.py      test helper that drives a command through a terminal

@@ -22,7 +22,7 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the complete architectural specific
   - Single FDT parser feeding `PlatformBus` and `VirtioMmioBus` via `DriverRegistry`.
   - Ships with `arm-pl011`, `virtio-mmio` (v1/v2), `virtio-rng`, `virtio-net`, `qemu-ramfb`, `virtio-gpu` 2D, and `virtio-input`, auto-published to `/dev/*`, `/sys/bus/*`, and `/sys/class/*`.
   - Layered UI/UX stack: `DisplayDevice`/`InputDevice` traits -> Linux `/dev/fb0` + `/dev/input/eventN` -> kernel VT framebuffer console with crash-safe `KD_GRAPHICS` handoff + non-owner `/dev/fb0` mapping revocation + `EVIOCGRAB` anti-keylogging -> `mmap`/`memfd_create` (`NOEXEC`) + `AF_UNIX` IPC primitives for future compositors/GUI toolkits.
-- **Compact Footprint**: `kcos-Image` is `345,152 B` (~337 KiB flat ARM64 Linux Image) with `1,088 B` `.data` and `665 KiB` `.bss`.
+- **Compact Footprint**: `kcos-Image` is `349,248 B` (~341 KiB flat ARM64 Linux Image) with `1,088 B` `.data` and `665 KiB` `.bss`, supporting both GICv2 (TCG/KVM) and GICv3 (macOS HVF/KVM/TCG) via `--accel auto|hvf|kvm|tcg`.
 
 ## Extending with New Drivers or UI/UX Interfaces
 
@@ -66,4 +66,4 @@ docker run --rm kcos-kernel:latest --gpu virtio-gpu --append "init=/bin/sectest"
 docker run --rm kcos-kernel:net --gpu none --append "init=/bin/nettest"
 ```
 
-See [`../examples/kernel-app`](../examples/kernel-app) for packaging a custom static ARM64 binary into a sealed bootable image on top of `kcos-kernel:artifacts`.
+See [`../examples/kernel-app`](../examples/kernel-app) for packaging a custom static ARM64 binary into a sealed bootable image on top of `kcos-kernel:artifacts`, [`../examples/hello-http-kcos-kernel`](../examples/hello-http-kcos-kernel) for a sealed zero-dependency HTTP server built on `kcos-kernel:net`, and [`../examples/hello-http-kcos-kernel-native`](../examples/hello-http-kcos-kernel-native) for running it natively on the host with hardware virtualization (macOS HVF / Linux ARM64 KVM).

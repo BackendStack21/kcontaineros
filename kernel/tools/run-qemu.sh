@@ -2,8 +2,8 @@
 # Boot kcos-kernel + Alpine-inspired initramfs in QEMU virt (ARM64).
 #
 # Usage:
-#   run-qemu.sh [--gpu ramfb|virtio-gpu|none] [--mem MB] [--sealed]
-#               [--kernel PATH] [--initrd PATH] [--append "ARGS"] [--no-rng]
+#   run-qemu.sh [--gpu ramfb|virtio-gpu|none] [--mem MB] [--accel tcg|hvf|kvm|auto]
+#               [--sealed] [--kernel PATH] [--initrd PATH] [--append "ARGS"] [--no-rng]
 #               [--net] [--net-mode user|tap|socket] [--net-fwd SPEC]...
 #               [--net-mac MAC] [--net-tap IFNAME] [--net-sock HOST:PORT]
 set -euo pipefail
@@ -13,6 +13,7 @@ IMG="${KCOS_IMAGE:-$KDIR/target/kcos-Image}"
 INITRD="${KCOS_INITRD:-$KDIR/target/initramfs.cpio}"
 GPU="virtio-gpu"
 MEM="256"
+ACCEL="tcg"
 APPEND=""
 USE_RNG=1
 USE_NET=0
@@ -27,6 +28,7 @@ usage() {
 usage: run-qemu.sh [options]
   --gpu ramfb|virtio-gpu|none   Display device (default: virtio-gpu)
   --mem MB                      Guest RAM in MiB (default: 256)
+  --accel tcg|hvf|kvm|auto      QEMU accelerator (default: tcg; auto picks hvf/kvm)
   --sealed                      Boot initramfs-sealed.cpio (init-only, no shell)
   --kernel PATH                 Path to ARM64 Image (default: $KCOS_IMAGE)
   --initrd PATH                 Path to initramfs.cpio (default: $KCOS_INITRD)
@@ -47,6 +49,7 @@ while [ $# -gt 0 ]; do
         -h|--help)  usage 0 ;;
         --gpu)      [ $# -ge 2 ] || usage 1; GPU="$2"; shift 2 ;;
         --mem)      [ $# -ge 2 ] || usage 1; MEM="$2"; shift 2 ;;
+        --accel)    [ $# -ge 2 ] || usage 1; ACCEL="$2"; shift 2 ;;
         --sealed)   INITRD="${KCOS_SEALED_INITRD:-$KDIR/target/initramfs-sealed.cpio}"; shift ;;
         --kernel)   [ $# -ge 2 ] || usage 1; IMG="$2"; shift 2 ;;
         --initrd)   [ $# -ge 2 ] || usage 1; INITRD="$2"; shift 2 ;;
@@ -88,7 +91,7 @@ if ! [[ "$NET_SOCK" =~ $re_sock ]]; then
     echo "run-qemu.sh: invalid --net-sock (expected HOST:PORT): $NET_SOCK" >&2
     exit 1
 fi
-for fwd in "${NET_FWDS[@]}"; do
+for fwd in ${NET_FWDS[@]+"${NET_FWDS[@]}"}; do
     if ! [[ "$fwd" =~ $re_fwd ]]; then
         echo "run-qemu.sh: invalid --net-fwd (expected (tcp|udp):[IP]:PORT-[IP]:PORT): $fwd" >&2
         exit 1
@@ -99,6 +102,27 @@ if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
     echo "run-qemu.sh: qemu-system-aarch64 not found (install qemu-system-arm or use 'make kernel-docker-run')" >&2
     exit 1
 fi
+
+case "$ACCEL" in
+    tcg|hvf|kvm) ;;
+    auto)
+        host_os=$(uname -s)
+        host_arch=$(uname -m)
+        avail_accels=$(qemu-system-aarch64 -accel help 2>/dev/null || true)
+        if [ "$host_os" = "Darwin" ] && [ "$host_arch" = "arm64" ] && printf '%s\n' "$avail_accels" | grep -qx 'hvf'; then
+            ACCEL="hvf"
+        elif [ "$host_os" = "Linux" ] && [ "$host_arch" = "aarch64" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ] && printf '%s\n' "$avail_accels" | grep -qx 'kvm'; then
+            ACCEL="kvm"
+        else
+            ACCEL="tcg"
+        fi
+        ;;
+    *)
+        echo "run-qemu.sh: unknown --accel (expected tcg|hvf|kvm|auto): $ACCEL" >&2
+        exit 1
+        ;;
+esac
+
 if [ ! -f "$IMG" ]; then
     echo "run-qemu.sh: kernel image not found at $IMG (run 'make kernel-build' first)" >&2
     exit 1
@@ -108,9 +132,20 @@ if [ ! -f "$INITRD" ]; then
     exit 1
 fi
 
+case "$ACCEL" in
+    hvf)
+        MACHINE_ARGS=(-M virt,gic-version=3 -accel hvf -cpu host)
+        ;;
+    kvm)
+        MACHINE_ARGS=(-M virt,gic-version=host -accel kvm -cpu host)
+        ;;
+    tcg)
+        MACHINE_ARGS=(-M virt,gic-version=2 -cpu cortex-a72)
+        ;;
+esac
+
 ARGS=(
-    -M virt,gic-version=2
-    -cpu cortex-a72
+    "${MACHINE_ARGS[@]}"
     -m "$MEM"
     -display none
     -chardev stdio,id=ser0,signal=off
@@ -136,7 +171,7 @@ if [ "$USE_NET" -eq 1 ]; then
     case "$NET_MODE" in
         user)
             netdev="user,id=net0"
-            for fwd in "${NET_FWDS[@]}"; do
+            for fwd in ${NET_FWDS[@]+"${NET_FWDS[@]}"}; do
                 netdev="${netdev},hostfwd=${fwd}"
             done
             ARGS+=(-netdev "$netdev")

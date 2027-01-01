@@ -1,12 +1,13 @@
-//! ARM Generic Timer (EL1 Non-Secure Physical Timer, PPI INTID 30).
+//! ARM Generic Timer (EL1 Virtual Timer, PPI INTID 27).
+//! Works uniformly across QEMU TCG (GICv2/GICv3), Linux ARM64 KVM, and macOS HVF.
 //! Provides monotonic clock (`monotonic_ns`, `uptime_secs_and_centis`) and 100 Hz tick IRQ.
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::arch::gic;
 
-/// Non-secure EL1 physical timer PPI on QEMU `virt` GICv2.
-pub const TIMER_INTID: u32 = 30;
+/// EL1 virtual timer PPI on ARM64 `virt` (GICv2 and GICv3).
+pub const TIMER_INTID: u32 = 27;
 /// Tick frequency in Hz (10 ms tick).
 pub const TICK_HZ: u64 = 100;
 
@@ -25,9 +26,9 @@ pub fn read_cntfrq() -> u64 {
 }
 
 #[inline]
-pub fn read_cntpct() -> u64 {
+pub fn read_cntvct() -> u64 {
     let v: u64;
-    unsafe { asm!("isb", "mrs {}, cntpct_el0", out(reg) v, options(nomem, nostack)) };
+    unsafe { asm!("isb", "mrs {}, cntvct_el0", out(reg) v, options(nomem, nostack)) };
     v
 }
 
@@ -36,9 +37,9 @@ fn rearm() {
     let interval = TICK_INTERVAL.load(Ordering::Relaxed).max(1);
     unsafe {
         asm!(
-            "msr cntp_tval_el0, {ival}",
+            "msr cntv_tval_el0, {ival}",
             "mov x9, #1",
-            "msr cntp_ctl_el0, x9",
+            "msr cntv_ctl_el0, x9",
             ival = in(reg) interval,
             out("x9") _,
             options(nomem, nostack)
@@ -63,7 +64,7 @@ pub fn init() {
     let mult = (num.saturating_add(freq / 2) / freq).max(1);
     NS_MULT.store(mult, Ordering::Release);
     NS_SHIFT.store(SHIFT, Ordering::Release);
-    BOOT_CNT.store(read_cntpct(), Ordering::Release);
+    BOOT_CNT.store(read_cntvct(), Ordering::Release);
     gic::register_irq(TIMER_INTID, on_timer_irq);
     gic::enable_irq(TIMER_INTID);
     rearm();
@@ -72,7 +73,7 @@ pub fn init() {
 /// Monotonic nanoseconds elapsed since timer initialization (fixed-point, zero u128 division).
 pub fn monotonic_ns() -> u64 {
     let boot = BOOT_CNT.load(Ordering::Relaxed);
-    let now = read_cntpct().saturating_sub(boot);
+    let now = read_cntvct().saturating_sub(boot);
     let mult = NS_MULT.load(Ordering::Relaxed);
     let shift = NS_SHIFT.load(Ordering::Relaxed);
     (((now as u128) * (mult as u128)) >> shift) as u64

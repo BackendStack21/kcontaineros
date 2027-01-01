@@ -1,0 +1,4 @@
+*
+!examples/hello-http-kcos-kernel/Cargo.toml
+!examples/hello-http-kcos-kernel/src/**
+!kernel/tools/mkinitramfs.sh

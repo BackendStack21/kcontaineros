@@ -67,19 +67,36 @@ fn parse_net_opt_in(bootargs: &str) -> bool {
     enabled
 }
 
-fn find_gic_bases(nodes: &[drivers::traits::FdtNode]) -> (u64, u64) {
+enum GicConfig {
+    V2 { gicd_pa: u64, gicc_pa: u64 },
+    V3 { gicd_pa: u64, gicr_pa: u64 },
+}
+
+fn find_gic_config(nodes: &[drivers::traits::FdtNode]) -> GicConfig {
     for n in nodes {
+        if n.has_compatible("arm,gic-v3") && n.regs_len >= 2 {
+            return GicConfig::V3 {
+                gicd_pa: n.regs[0].0,
+                gicr_pa: n.regs[1].0,
+            };
+        }
         if n.has_compatible("arm,cortex-a15-gic")
             || n.has_compatible("arm,gic-400")
             || n.has_compatible("arm,gic-v2")
         {
             if n.regs_len >= 2 {
-                return (n.regs[0].0, n.regs[1].0);
+                return GicConfig::V2 {
+                    gicd_pa: n.regs[0].0,
+                    gicc_pa: n.regs[1].0,
+                };
             }
         }
     }
     // QEMU virt default GICv2 MMIO bases.
-    (0x0800_0000, 0x0801_0000)
+    GicConfig::V2 {
+        gicd_pa: 0x0800_0000,
+        gicc_pa: 0x0801_0000,
+    }
 }
 
 #[no_mangle]
@@ -142,13 +159,23 @@ pub extern "C" fn kmain(dtb_pa: u64) -> ! {
     sec::lsm::init();
     let boot_info = arch::fdt::parse_dtb_with_early(dtb_va, &early);
 
-    // 7. Map and initialize GICv2 + 100 Hz ARM Generic Timer.
-    let (gicd_pa, gicc_pa) = find_gic_bases(&boot_info.nodes);
-    let gicd_va = arch::mmu::map_mmio(gicd_pa, 0x1_0000, CacheAttr::Device)
-        .expect("map GICD failed");
-    let gicc_va = arch::mmu::map_mmio(gicc_pa, 0x1_0000, CacheAttr::Device)
-        .expect("map GICC failed");
-    arch::gic::init(gicd_va, gicc_va);
+    // 7. Map and initialize GICv2 or GICv3 + 100 Hz ARM Generic Timer.
+    match find_gic_config(&boot_info.nodes) {
+        GicConfig::V2 { gicd_pa, gicc_pa } => {
+            let gicd_va = arch::mmu::map_mmio(gicd_pa, 0x1_0000, CacheAttr::Device)
+                .expect("map GICD failed");
+            let gicc_va = arch::mmu::map_mmio(gicc_pa, 0x1_0000, CacheAttr::Device)
+                .expect("map GICC failed");
+            arch::gic::init(gicd_va, gicc_va);
+        }
+        GicConfig::V3 { gicd_pa, gicr_pa } => {
+            let gicd_va = arch::mmu::map_mmio(gicd_pa, 0x1_0000, CacheAttr::Device)
+                .expect("map GICD failed");
+            let gicr_va = arch::mmu::map_mmio(gicr_pa, 0x2_0000, CacheAttr::Device)
+                .expect("map GICR failed");
+            arch::gic::init_v3(gicd_va, gicr_va);
+        }
+    }
     arch::timer::init();
 
     // 8. Initialize Alpine-inspired VFS (unpacks initramfs.cpio into ephemeral tmpfs,
